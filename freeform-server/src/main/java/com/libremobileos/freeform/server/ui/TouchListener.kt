@@ -92,6 +92,21 @@ class RightViewClickListener(private val window: FreeformWindow) : View.OnClickL
     }
 }
 
+class MinimizeViewClickListener(private val window: FreeformWindow) : View.OnClickListener {
+    override fun onClick(v: View) {
+        window.minimizeToRecents()
+    }
+}
+
+class MinimizeViewLongClickListener(private val window: FreeformWindow) : View.OnLongClickListener {
+    override fun onLongClick(v: View): Boolean {
+        window.postOnHandler {
+            handleHangUp()
+        }
+        return true
+    }
+}
+
 class ScaleTouchListener(private val window: FreeformWindow, private val isRight: Boolean = true): View.OnTouchListener {
     private var startX = 0.0f
     private var startY = 0.0f

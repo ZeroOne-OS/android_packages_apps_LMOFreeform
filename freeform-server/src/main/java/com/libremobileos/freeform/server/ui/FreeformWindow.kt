@@ -26,6 +26,7 @@ import com.libremobileos.freeform.server.util.Debug.dlog
 import com.libremobileos.freeform.server.LMOFreeformServiceHolder
 import com.libremobileos.freeform.server.SystemServiceHolder
 import com.libremobileos.freeform.server.util.dpToPx
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -56,6 +57,11 @@ class FreeformWindow(
     var defaultDisplayRotation = context.display.rotation
     private val defaultDisplayInfo = DisplayInfo()
     private val destroyRunnable = Runnable { destroy("destroyRunnable", true) }
+    private val minimizeFallbackRunnable = Runnable {
+        destroy("minimizeFallbackRunnable", shouldRemoveTask = false, delayDisplayRelease = true)
+    }
+    private val destroyed = AtomicBoolean(false)
+    private var isMinimizing = false
     private val releaseDisplayRunnable = Runnable {
         runCatching {
             LMOFreeformServiceHolder.releaseFreeform(this@FreeformWindow)
@@ -97,6 +103,7 @@ class FreeformWindow(
         private const val FREEFORM_PACKAGE = "com.libremobileos.freeform"
         private const val FREEFORM_LAYOUT = "view_freeform"
         private const val WINDOW_DESTROY_WAIT_MS = 10000L
+        private const val MINIMIZE_FALLBACK_WAIT_MS = 2000L
         // Long enough for the transition that moves the task off this display to finish.
         private const val DISPLAY_RELEASE_DELAY_MS = 500L
         private const val SIDEBAR_PACKAGE = "com.libremobileos.sidebar"
@@ -300,6 +307,7 @@ class FreeformWindow(
         middleView.setOnTouchListener(moveTouchListener)
         val leftView = resourceHolder.getLayoutChildViewByTag<View>(freeformLayout, "leftView") ?: return false
         val rightView = resourceHolder.getLayoutChildViewByTag<View>(freeformLayout, "rightView") ?: return false
+        val minimizeView = resourceHolder.getLayoutChildViewByTag<View>(freeformLayout, "minimizeView")
         val leftScaleView = resourceHolder.getLayoutChildViewByTag<View>(freeformLayout, "leftScaleView") ?: return false
         val rightScaleView = resourceHolder.getLayoutChildViewByTag<View>(freeformLayout, "rightScaleView") ?: return false
         leftView.setOnClickListener(LeftViewClickListener(this))
@@ -308,6 +316,10 @@ class FreeformWindow(
             leftView.setOnLongClickListener(LeftViewLongClickListener(this))
             rightView.setOnLongClickListener(RightViewLongClickListener(this))
             rightView.setOnClickListener(RightViewClickListener(this))
+            minimizeView?.setOnClickListener(MinimizeViewClickListener(this))
+            minimizeView?.setOnLongClickListener(MinimizeViewLongClickListener(this))
+        } else {
+            minimizeView?.visibility = View.GONE
         }
         leftScaleView.setOnTouchListener(ScaleTouchListener(this, false))
         rightScaleView.setOnTouchListener(ScaleTouchListener(this))
@@ -480,6 +492,46 @@ class FreeformWindow(
         workerHandler.post { action() }
     }
 
+    fun minimizeToRecents() {
+        dlog(TAG, "minimizeToRecents()")
+        handler.post {
+            if (isMinimizing || destroyed.get()) return@post
+            val taskId = freeformTaskStackListener?.taskId ?: -1
+            if (taskId == -1) {
+                Slog.w(TAG, "minimizeToRecents: taskId is -1, destroying window")
+                destroy("minimizeToRecents: taskId is -1", shouldRemoveTask = false)
+                return@post
+            }
+            isMinimizing = true
+            // Hide immediately and pass touches through while keeping TextureView attached until
+            // the task reparent transition finishes and releases the virtual display.
+            freeformLayout.visibility = View.INVISIBLE
+            windowParams.flags = windowParams.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            runCatching { windowManager.updateViewLayout(freeformLayout, windowParams) }
+                .onFailure { Slog.e(TAG, "minimizeToRecents updateViewLayout failed: $it") }
+            handler.removeCallbacks(minimizeFallbackRunnable)
+            handler.postDelayed(minimizeFallbackRunnable, MINIMIZE_FALLBACK_WAIT_MS)
+            workerHandler.post {
+                runCatching {
+                    SystemServiceHolder.activityTaskManager.moveRootTaskToDisplayOnTopOrBottom(
+                        taskId,
+                        Display.DEFAULT_DISPLAY,
+                        false,
+                    )
+                }.onFailure { exception ->
+                    Slog.e(TAG, "minimizeToRecents moveRootTaskToDisplayOnTopOrBottom failed", exception)
+                    handler.post {
+                        destroy(
+                            "minimizeToRecents fallback",
+                            shouldRemoveTask = false,
+                            delayDisplayRelease = true,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     fun close() {
         dlog(TAG, "close()")
         workerHandler.post {
@@ -515,9 +567,13 @@ class FreeformWindow(
         shouldRemoveTask: Boolean = false,
         delayDisplayRelease: Boolean = false,
     ) {
+        if (!destroyed.compareAndSet(false, true)) return
         Slog.i(TAG, "destroy ${getFreeformId()}, displayId=$displayId callReason: $callReason")
         handler.removeCallbacks(destroyRunnable)
-        SystemServiceHolder.activityTaskManager.unregisterTaskStackListener(freeformTaskStackListener)
+        handler.removeCallbacks(minimizeFallbackRunnable)
+        freeformTaskStackListener?.let {
+            SystemServiceHolder.activityTaskManager.unregisterTaskStackListener(it)
+        }
         SystemServiceHolder.windowManager.removeRotationWatcher(rotationWatcher)
         FreeformWindowManager.removeWindow(getFreeformId())
         windowManagerInt.unregisterDisplaySecureContentListener(this)
@@ -526,7 +582,7 @@ class FreeformWindow(
         workerHandler.removeCallbacks(releaseDisplayRunnable)
         workerHandler.postDelayed(releaseDisplayRunnable,
             if (delayDisplayRelease) DISPLAY_RELEASE_DELAY_MS else 0)
-        freeformTaskStackListener!!.taskId.let {
+        freeformTaskStackListener?.taskId?.let {
             if (it != -1 && shouldRemoveTask) {
                 Slog.i(TAG, "destroy: remove taskId $it again")
                 runCatching { SystemServiceHolder.activityTaskManager.removeTask(it) }
