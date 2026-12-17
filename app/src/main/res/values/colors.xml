@@ -10,6 +10,17 @@
     <color name="google_grey_900">#202124</color>
     <color name="color_text">@color/black</color>
     <color name="color_surface">@color/white</color>
-    <color name="color_minimized_background">@*android:color/system_surface_container_low_light</color>
-    <color name="color_minimized_foreground">@*android:color/system_on_surface_light</color>
+
+    <!-- ZeroOne Material 3 Expressive Monet chrome (Light) -->
+    <color name="freeform_chrome_bg">@android:color/system_surface_container_high_light</color>
+    <color name="freeform_button_bg">@android:color/system_surface_container_highest_light</color>
+    <color name="freeform_button_ripple">@android:color/system_outline_variant_light</color>
+    <color name="freeform_close_bg">@android:color/system_error_container_light</color>
+    <color name="freeform_close_fg">@android:color/system_on_error_container_light</color>
+    <color name="freeform_fg">@android:color/system_on_surface_light</color>
+    <color name="freeform_fg_muted">@android:color/system_on_surface_variant_light</color>
+    <color name="freeform_border">@android:color/system_outline_variant_light</color>
+    <color name="freeform_pill_handle">@android:color/system_outline_light</color>
+    <color name="color_minimized_background">@android:color/system_surface_container_high_light</color>
+    <color name="color_minimized_foreground">@android:color/system_on_surface_variant_light</color>
 </resources>

@@ -1,22 +1,20 @@
 package com.libremobileos.freeform.server.ui
 
 import android.annotation.SuppressLint
-import android.util.Slog
-import android.view.Display
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import com.libremobileos.freeform.server.LMOFreeformServiceHolder
-import com.libremobileos.freeform.server.SystemServiceHolder
+import com.libremobileos.freeform.server.util.dpToPx
 import kotlin.math.abs
-import kotlin.math.max
 import kotlin.math.roundToInt
 
 class MoveTouchListener(
     private val window: FreeformWindow
-) : View.OnTouchListener{
+) : View.OnTouchListener {
     private var startX = 0.0f
     private var startY = 0.0f
+
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouch(v: View, event: MotionEvent): Boolean {
         when (event.action) {
@@ -25,10 +23,12 @@ class MoveTouchListener(
                 startY = event.rawY
             }
             MotionEvent.ACTION_MOVE -> {
-                window.windowManager.updateViewLayout(window.freeformLayout, window.windowParams.apply {
-                    x = (x + event.rawX - startX).roundToInt()
-                    y = (y + event.rawY - startY).roundToInt()
-                })
+                runCatching {
+                    window.windowManager.updateViewLayout(window.freeformLayout, window.windowParams.apply {
+                        x = (x + event.rawX - startX).roundToInt()
+                        y = (y + event.rawY - startY).roundToInt()
+                    })
+                }
                 startX = event.rawX
                 startY = event.rawY
             }
@@ -44,42 +44,38 @@ class LeftViewClickListener(private val window: FreeformWindow) : View.OnClickLi
     override fun onClick(v: View) {
         window.close()
     }
-
 }
 
 /**
- * to full screen
+ * Expand floating window to full screen on default display.
  */
-class LeftViewLongClickListener(private val window: FreeformWindow): View.OnLongClickListener {
-    companion object {
-        private const val TAG = "LMOFreeform/TouchListener"
-    }
+class LeftViewLongClickListener(private val window: FreeformWindow) : View.OnLongClickListener {
     override fun onLongClick(v: View): Boolean {
-        if (null != window.freeformTaskStackListener) {
-            val taskId = window.freeformTaskStackListener!!.taskId
-            if (taskId == -1) {
-                Slog.e(TAG, "taskId is -1, cannot move")
-                return true
-            }
-            window.postOnWorkerHandler {
-                runCatching { SystemServiceHolder.activityTaskManager.moveRootTaskToDisplay(taskId, Display.DEFAULT_DISPLAY) }
-                    .onFailure { Slog.e(TAG, "moveRootTaskToDisplay failed: $it") }
-            }
-        }
-        // not required because taskStackListener's onTaskDisplayChanged() will be called
-        // which in turn calls destroy()
-        // window.destroy("MaximizeButtonClickListener")
+        window.maximizeToFullscreen()
         return true
     }
 }
 
+class MaximizeViewClickListener(private val window: FreeformWindow) : View.OnClickListener {
+    override fun onClick(v: View) {
+        window.maximizeToFullscreen()
+    }
+}
+
+class HangUpViewClickListener(private val window: FreeformWindow) : View.OnClickListener {
+    override fun onClick(v: View) {
+        window.postOnHandler {
+            handleHangUp()
+        }
+    }
+}
+
 /**
- * change orientation
+ * Collapse floating window into edge bubble on long-press.
  */
-class RightViewLongClickListener(private val window: FreeformWindow): View.OnLongClickListener {
+class RightViewLongClickListener(private val window: FreeformWindow) : View.OnLongClickListener {
     override fun onLongClick(v: View): Boolean {
         window.postOnHandler {
-            // hangup
             handleHangUp()
         }
         return true
@@ -107,9 +103,18 @@ class MinimizeViewLongClickListener(private val window: FreeformWindow) : View.O
     }
 }
 
-class ScaleTouchListener(private val window: FreeformWindow, private val isRight: Boolean = true): View.OnTouchListener {
+class ScaleTouchListener(
+    private val window: FreeformWindow,
+    private val isRight: Boolean = true
+) : View.OnTouchListener {
     private var startX = 0.0f
     private var startY = 0.0f
+
+    companion object {
+        private const val MIN_WINDOW_WIDTH_DP = 200
+        private const val MIN_WINDOW_HEIGHT_DP = 260
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouch(v: View, event: MotionEvent): Boolean {
         when (event.action) {
@@ -118,15 +123,15 @@ class ScaleTouchListener(private val window: FreeformWindow, private val isRight
                 startY = event.rawY
             }
             MotionEvent.ACTION_MOVE -> {
+                val minW = MIN_WINDOW_WIDTH_DP.dpToPx(v.context).roundToInt()
+                val minH = MIN_WINDOW_HEIGHT_DP.dpToPx(v.context).roundToInt()
+                val maxW = (window.defaultDisplayWidth * 0.94f).roundToInt().coerceAtLeast(minW)
+                val maxH = (window.defaultDisplayHeight * 0.85f).roundToInt().coerceAtLeast(minH)
                 window.freeformRootView.layoutParams = window.freeformRootView.layoutParams.apply {
                     val xDelta = if (isRight) (event.rawX - startX) else (startX - event.rawX)
                     val yDelta = event.rawY - startY
-                    width = max(25, (window.freeformRootView.width + xDelta).roundToInt())
-                    height = max(25, (window.freeformRootView.height + yDelta).roundToInt())
-                    if (width > height) {
-                        if (xDelta < 0) width = height
-                        else height = width
-                    }
+                    width = (window.freeformRootView.width + xDelta).roundToInt().coerceIn(minW, maxW)
+                    height = (window.freeformRootView.height + yDelta).roundToInt().coerceIn(minH, maxH)
                 }
                 startX = event.rawX
                 startY = event.rawY
@@ -166,9 +171,11 @@ class MinimizedIconTouchListener(private val window: FreeformWindow) : View.OnTo
                 val iconSizePx = window.windowParams.height
                 val maxY = window.defaultDisplayHeight / 2 - iconSizePx / 2
                 val minY = -(window.defaultDisplayHeight / 2 - iconSizePx / 2)
-                window.windowManager.updateViewLayout(window.freeformLayout, window.windowParams.apply {
-                    y = (startWindowY + dy).roundToInt().coerceIn(minY, maxY)
-                })
+                runCatching {
+                    window.windowManager.updateViewLayout(window.freeformLayout, window.windowParams.apply {
+                        y = (startWindowY + dy).roundToInt().coerceIn(minY, maxY)
+                    })
+                }
             }
             MotionEvent.ACTION_UP -> {
                 if (!hasMoved) {

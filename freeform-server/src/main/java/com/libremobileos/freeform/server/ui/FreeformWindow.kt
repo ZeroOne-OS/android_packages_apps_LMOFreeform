@@ -4,8 +4,11 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.PixelFormat
 import android.graphics.SurfaceTexture
+import android.graphics.drawable.Drawable
 import android.os.Handler
 import android.os.Process
+import android.os.UserHandle
+import android.provider.Settings
 import android.util.Slog
 import android.view.Display
 import android.view.DisplayInfo
@@ -18,6 +21,7 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.TextView
 import com.android.server.LocalServices
 import com.android.server.ServiceThread
 import com.android.server.wm.WindowManagerInternal
@@ -46,7 +50,8 @@ class FreeformWindow(
     private val resourceHolder = RemoteResourceHolder(context, FREEFORM_PACKAGE)
     lateinit var freeformLayout: ViewGroup
     lateinit var freeformRootView: ViewGroup
-    lateinit var freeformView: TextureView
+    lateinit var freeformView: FreeformTextureView
+    private var freeformShell: View? = null
     private lateinit var topBarView: View
     private lateinit var bottomBarView: View
     private lateinit var minimizedIconContainer: View
@@ -108,9 +113,9 @@ class FreeformWindow(
         private const val DISPLAY_RELEASE_DELAY_MS = 500L
         private const val SIDEBAR_PACKAGE = "com.libremobileos.sidebar"
         private const val ALL_APP_ACTIVITY = "com.libremobileos.sidebar.ui.all_app.AllAppActivity"
-        private const val MINIMIZED_CONTAINER_WIDTH_DP = 88
-        private const val MINIMIZED_CONTAINER_HEIGHT_DP = 72
-        private const val MINIMIZED_PEEK_OFFSET_DP = 24
+        private const val MINIMIZED_CONTAINER_WIDTH_DP = 76
+        private const val MINIMIZED_CONTAINER_HEIGHT_DP = 60
+        private const val MINIMIZED_PEEK_OFFSET_DP = 14
     }
 
     init {
@@ -255,11 +260,56 @@ class FreeformWindow(
         measureSize()
         measureScale()
         context.display.getDisplayInfo(defaultDisplayInfo)
+        val targetRefreshRate = resolveTargetRefreshRate(defaultDisplayInfo)
+        val framePeriodNanos = (1_000_000_000L / targetRefreshRate).toLong()
+        val deadlineNanos =
+            if (defaultDisplayInfo.presentationDeadlineNanos > 0L) {
+                min(defaultDisplayInfo.presentationDeadlineNanos, framePeriodNanos)
+            } else {
+                framePeriodNanos
+            }
         freeformConfig.apply {
-            refreshRate = defaultDisplayInfo.refreshRate
-            presentationDeadlineNanos = defaultDisplayInfo.presentationDeadlineNanos
+            refreshRate = targetRefreshRate
+            presentationDeadlineNanos = deadlineNanos
             dlog(TAG, "populateFreeformConfig: $this")
         }
+    }
+
+    private fun resolveTargetRefreshRate(info: DisplayInfo): Float {
+        val currentHz = info.refreshRate.takeIf { it > 0f && it.isFinite() } ?: 60f
+        val maxSupportedHz =
+            info.supportedModes
+                ?.maxOfOrNull { it.refreshRate }
+                ?.takeIf { it > 0f && it.isFinite() }
+                ?: currentHz
+        val userPeakHz = runCatching {
+            Settings.System.getFloatForUser(
+                context.contentResolver,
+                Settings.System.PEAK_REFRESH_RATE,
+                0f,
+                UserHandle.USER_CURRENT,
+            )
+        }.getOrDefault(0f)
+        return if (userPeakHz > 0f && userPeakHz.isFinite()) {
+            min(maxSupportedHz, userPeakHz).coerceAtLeast(60f)
+        } else {
+            max(maxSupportedHz, currentHz).coerceAtLeast(60f)
+        }
+    }
+
+    private fun loadAppIcon(): Drawable {
+        return runCatching { context.packageManager.getApplicationIcon(appConfig.packageName) }
+            .getOrElse { err ->
+                Slog.e(TAG, "failed to load app icon: $err")
+                context.packageManager.defaultActivityIcon
+            }
+    }
+
+    private fun loadAppLabel(): CharSequence {
+        return runCatching {
+            val info = context.packageManager.getApplicationInfo(appConfig.packageName, 0)
+            context.packageManager.getApplicationLabel(info)
+        }.getOrDefault("")
     }
 
     fun measureSize() {
@@ -296,11 +346,16 @@ class FreeformWindow(
         dlog(TAG, "addFreeformView")
         val tmpFreeformLayout = resourceHolder.getLayout(FREEFORM_LAYOUT)!! ?: return false
         freeformLayout = tmpFreeformLayout
+        freeformShell = resourceHolder.getLayoutChildViewByTag<View>(freeformLayout, "freeformShell")
         freeformRootView = resourceHolder.getLayoutChildViewByTag<FrameLayout>(freeformLayout, "freeform_root") ?: return false
         topBarView = resourceHolder.getLayoutChildViewByTag(freeformLayout, "topBarView") ?: return false
         bottomBarView = resourceHolder.getLayoutChildViewByTag(freeformLayout, "bottomBarView") ?: return false
         minimizedIconContainer = resourceHolder.getLayoutChildViewByTag(freeformLayout, "minimizedIconContainer") ?: return false
         minimizedIconImage = resourceHolder.getLayoutChildViewByTag(freeformLayout, "minimizedIconImage") ?: return false
+        val appIconView = resourceHolder.getLayoutChildViewByTag<ImageView>(freeformLayout, "appIconView")
+        val appTitleView = resourceHolder.getLayoutChildViewByTag<TextView>(freeformLayout, "appTitleView")
+        appIconView?.setImageDrawable(loadAppIcon())
+        appTitleView?.text = loadAppLabel()
         val middleView = resourceHolder.getLayoutChildViewByTag<View>(freeformLayout, "middleView") ?: return false
         val moveTouchListener = MoveTouchListener(this)
         topBarView.setOnTouchListener(moveTouchListener)
@@ -308,6 +363,8 @@ class FreeformWindow(
         val leftView = resourceHolder.getLayoutChildViewByTag<View>(freeformLayout, "leftView") ?: return false
         val rightView = resourceHolder.getLayoutChildViewByTag<View>(freeformLayout, "rightView") ?: return false
         val minimizeView = resourceHolder.getLayoutChildViewByTag<View>(freeformLayout, "minimizeView")
+        val maximizeView = resourceHolder.getLayoutChildViewByTag<View>(freeformLayout, "maximizeView")
+        val hangUpView = resourceHolder.getLayoutChildViewByTag<View>(freeformLayout, "hangUpView")
         val leftScaleView = resourceHolder.getLayoutChildViewByTag<View>(freeformLayout, "leftScaleView") ?: return false
         val rightScaleView = resourceHolder.getLayoutChildViewByTag<View>(freeformLayout, "rightScaleView") ?: return false
         leftView.setOnClickListener(LeftViewClickListener(this))
@@ -318,13 +375,19 @@ class FreeformWindow(
             rightView.setOnClickListener(RightViewClickListener(this))
             minimizeView?.setOnClickListener(MinimizeViewClickListener(this))
             minimizeView?.setOnLongClickListener(MinimizeViewLongClickListener(this))
+            maximizeView?.setOnClickListener(MaximizeViewClickListener(this))
+            hangUpView?.setOnClickListener(HangUpViewClickListener(this))
         } else {
             minimizeView?.visibility = View.GONE
+            maximizeView?.visibility = View.GONE
+            hangUpView?.visibility = View.GONE
         }
         leftScaleView.setOnTouchListener(ScaleTouchListener(this, false))
         rightScaleView.setOnTouchListener(ScaleTouchListener(this))
 
         freeformView = FreeformTextureView(context).apply {
+            targetRefreshRate = freeformConfig.refreshRate
+            highRefreshEnabled = freeformConfig.refreshRate > 60.5f
             setOnTouchListener(this@FreeformWindow)
             surfaceTextureListener = this@FreeformWindow
         }
@@ -332,21 +395,23 @@ class FreeformWindow(
             width = freeformConfig.width
             height = freeformConfig.height
         }
-        freeformRootView.addView(freeformView, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT) 
+        freeformRootView.addView(freeformView, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         windowParams.apply {
             type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
             width = WindowManager.LayoutParams.WRAP_CONTENT
             height = WindowManager.LayoutParams.WRAP_CONTENT
+            preferredRefreshRate = freeformConfig.refreshRate
             flags = WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                     WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
                     WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
             format = PixelFormat.RGBA_8888
-            windowAnimations = android.R.style.Animation_Dialog
+            windowAnimations = 0
         }
         runCatching {
             windowManager.addView(freeformLayout, windowParams)
+            FreeformAnimation.playEnterAnimation(freeformShell ?: freeformLayout)
             SystemServiceHolder.windowManager.watchRotation(rotationWatcher, Display.DEFAULT_DISPLAY)
             windowManagerInt.registerDisplaySecureContentListener(this)
         }.onFailure {
@@ -372,18 +437,26 @@ class FreeformWindow(
                 y = freeformConfig.notInHangUpY
                 width = WindowManager.LayoutParams.WRAP_CONTENT
                 height = WindowManager.LayoutParams.WRAP_CONTENT
+                preferredRefreshRate = freeformConfig.refreshRate
                 flags = flags or WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
             }
             freeformRootView.layoutParams = freeformRootView.layoutParams.apply {
                 width = freeformConfig.width
                 height = freeformConfig.height
             }
-            windowManager.updateViewLayout(freeformLayout, windowParams)
+            runCatching { windowManager.updateViewLayout(freeformLayout, windowParams) }
+                .onFailure { Slog.e(TAG, "handleHangUp restore failed: $it") }
             minimizedIconContainer.setOnTouchListener(null)
             minimizedIconContainer.visibility = View.GONE
-            freeformRootView.visibility = View.VISIBLE
-            topBarView.visibility = View.VISIBLE
-            bottomBarView.visibility = View.VISIBLE
+            if (freeformShell != null) {
+                freeformShell!!.visibility = View.VISIBLE
+                FreeformAnimation.playEnterAnimation(freeformShell!!)
+            } else {
+                freeformRootView.visibility = View.VISIBLE
+                topBarView.visibility = View.VISIBLE
+                bottomBarView.visibility = View.VISIBLE
+            }
+            freeformView.highRefreshEnabled = freeformConfig.refreshRate > 60.5f
             freeformConfig.isHangUp = false
             freeformView.setOnTouchListener(this)
         } else {
@@ -391,12 +464,18 @@ class FreeformWindow(
                 notInHangUpX = windowParams.x
                 notInHangUpY = windowParams.y
             }
-            topBarView.visibility = View.GONE
-            bottomBarView.visibility = View.GONE
-            freeformRootView.visibility = View.GONE
+            if (freeformShell != null) {
+                freeformShell!!.visibility = View.GONE
+            } else {
+                topBarView.visibility = View.GONE
+                bottomBarView.visibility = View.GONE
+                freeformRootView.visibility = View.GONE
+            }
             minimizedIconContainer.visibility = View.VISIBLE
             minimizedIconContainer.setOnTouchListener(MinimizedIconTouchListener(this))
-            windowParams.flags = windowParams.flags xor WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
+            windowParams.preferredRefreshRate = 0f
+            windowParams.flags = windowParams.flags and WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM.inv()
+            freeformView.highRefreshEnabled = false
             freeformConfig.isHangUp = true
             toMinimizedIcon()
         }
@@ -406,12 +485,7 @@ class FreeformWindow(
      * Called in system handler
      */
     fun toMinimizedIcon() {
-        val appIcon =
-            runCatching { context.packageManager.getApplicationIcon(appConfig.packageName) }
-            .getOrElse { err ->
-                Slog.e(TAG, "failed to load app icon: $err")
-                context.packageManager.defaultActivityIcon
-            }
+        val appIcon = loadAppIcon()
         val containerWidth = MINIMIZED_CONTAINER_WIDTH_DP.dpToPx(context).roundToInt()
         val containerHeight = MINIMIZED_CONTAINER_HEIGHT_DP.dpToPx(context).roundToInt()
         val peekOffset = MINIMIZED_PEEK_OFFSET_DP.dpToPx(context).roundToInt()
@@ -492,6 +566,26 @@ class FreeformWindow(
         workerHandler.post { action() }
     }
 
+    fun maximizeToFullscreen() {
+        dlog(TAG, "maximizeToFullscreen()")
+        handler.post {
+            if (isMinimizing || destroyed.get()) return@post
+            val taskId = freeformTaskStackListener?.taskId ?: -1
+            if (taskId == -1) {
+                Slog.e(TAG, "maximizeToFullscreen: taskId is -1, cannot move")
+                return@post
+            }
+            workerHandler.post {
+                runCatching {
+                    SystemServiceHolder.activityTaskManager.moveRootTaskToDisplay(
+                        taskId,
+                        Display.DEFAULT_DISPLAY,
+                    )
+                }.onFailure { Slog.e(TAG, "moveRootTaskToDisplay failed: $it") }
+            }
+        }
+    }
+
     fun minimizeToRecents() {
         dlog(TAG, "minimizeToRecents()")
         handler.post {
@@ -503,14 +597,19 @@ class FreeformWindow(
                 return@post
             }
             isMinimizing = true
-            // Hide immediately and pass touches through while keeping TextureView attached until
-            // the task reparent transition finishes and releases the virtual display.
-            freeformLayout.visibility = View.INVISIBLE
+            // Stop intercepting touches and drop preferred refresh rate immediately while animating out.
+            windowParams.preferredRefreshRate = 0f
             windowParams.flags = windowParams.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
             runCatching { windowManager.updateViewLayout(freeformLayout, windowParams) }
                 .onFailure { Slog.e(TAG, "minimizeToRecents updateViewLayout failed: $it") }
+            freeformView.highRefreshEnabled = false
             handler.removeCallbacks(minimizeFallbackRunnable)
             handler.postDelayed(minimizeFallbackRunnable, MINIMIZE_FALLBACK_WAIT_MS)
+            // Keep TextureView attached (INVISIBLE, not GONE) after the quick fade so the WM
+            // reparent transition completes cleanly before releasing the virtual display.
+            FreeformAnimation.playExitAnimation(freeformShell ?: freeformLayout) {
+                freeformLayout.visibility = View.INVISIBLE
+            }
             workerHandler.post {
                 runCatching {
                     SystemServiceHolder.activityTaskManager.moveRootTaskToDisplayOnTopOrBottom(

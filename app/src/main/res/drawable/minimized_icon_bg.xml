@@ -2,5 +2,12 @@
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="rectangle">
     <solid android:color="@color/color_minimized_background" />
-    <corners android:radius="12dp" />
+    <stroke
+        android:width="1dp"
+        android:color="@color/freeform_border" />
+    <corners
+        android:topLeftRadius="30dp"
+        android:bottomLeftRadius="30dp"
+        android:topRightRadius="14dp"
+        android:bottomRightRadius="14dp" />
 </shape>

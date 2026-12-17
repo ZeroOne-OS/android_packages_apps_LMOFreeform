@@ -3,4 +3,6 @@
     <string name="freeform_close">Close</string>
     <string name="freeform_back">Back</string>
     <string name="freeform_minimize">Minimize</string>
+    <string name="freeform_maximize">Fullscreen</string>
+    <string name="freeform_bubble">Dock to edge</string>
 </resources>

@@ -71,11 +71,12 @@ public class LMOFreeformDisplayAdapter extends DisplayAdapter {
         synchronized (getSyncRoot()) {
             IBinder appToken = callback.asBinder();
             FreeformFlags flags = new FreeformFlags(secure, ownContentOnly, shouldShowSystemDecorations);
+            float effectiveRefreshRate = refreshRate > 0f ? refreshRate : 60.0f;
             IBinder displayToken = DisplayControl.createVirtualDisplay(name, flags.mSecure,
                     true /* optimizeForPower */, UNIQUE_ID_PREFIX + name, Process.myUid(),
-                    refreshRate);
+                    0f /* match physical pacesetter refresh rate (e.g. 120Hz) */);
             FreeformDisplayDevice device = new FreeformDisplayDevice(displayToken, UNIQUE_ID_PREFIX + name, width, height, densityDpi,
-                    refreshRate, presentationDeadlineNanos,
+                    effectiveRefreshRate, presentationDeadlineNanos,
                     flags, surface, new Callback(callback, mHandler), callback.asBinder());
 
             sendDisplayDeviceEventLocked(device, DISPLAY_DEVICE_EVENT_ADDED);
@@ -246,11 +247,12 @@ public class LMOFreeformDisplayAdapter extends DisplayAdapter {
                 mInfo.modeId = mMode.getModeId();
                 mInfo.defaultModeId = mMode.getModeId();
                 mInfo.supportedModes = new Display.Mode[] { mMode };
+                mInfo.renderFrameRate = mRefreshRate;
                 mInfo.densityDpi = mDensityDpi;
                 mInfo.xDpi = mDensityDpi;
                 mInfo.yDpi = mDensityDpi;
                 mInfo.presentationDeadlineNanos = mDisplayPresentationDeadlineNanos +
-                        1000000000L / (int) mRefreshRate;   // display's deadline + 1 frame
+                        (long) (1_000_000_000L / Math.max(1f, mRefreshRate));   // display's deadline + 1 frame
                 //mInfo.flags = DisplayDeviceInfo.FLAG_PRESENTATION;
                 if (mFlags.mSecure) {
                     mInfo.flags |= DisplayDeviceInfo.FLAG_SECURE;
