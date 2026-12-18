@@ -575,13 +575,33 @@ class FreeformWindow(
                 Slog.e(TAG, "maximizeToFullscreen: taskId is -1, cannot move")
                 return@post
             }
+            // Drop FLAG_ALT_FOCUSABLE_IM and touch interception immediately so the dying overlay
+            // cannot hijack the default display's IME layering target while the task reparents.
+            val prevFlags = windowParams.flags
+            val prevRefreshRate = windowParams.preferredRefreshRate
+            windowParams.preferredRefreshRate = 0f
+            windowParams.flags = (windowParams.flags and WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM.inv()) or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            runCatching { windowManager.updateViewLayout(freeformLayout, windowParams) }
+                .onFailure { Slog.e(TAG, "maximizeToFullscreen updateViewLayout failed: $it") }
+            freeformView.highRefreshEnabled = false
             workerHandler.post {
                 runCatching {
                     SystemServiceHolder.activityTaskManager.moveRootTaskToDisplay(
                         taskId,
                         Display.DEFAULT_DISPLAY,
                     )
-                }.onFailure { Slog.e(TAG, "moveRootTaskToDisplay failed: $it") }
+                }.onFailure {
+                    Slog.e(TAG, "moveRootTaskToDisplay failed: $it")
+                    handler.post {
+                        if (!destroyed.get()) {
+                            windowParams.flags = prevFlags
+                            windowParams.preferredRefreshRate = prevRefreshRate
+                            freeformView.highRefreshEnabled = freeformConfig.refreshRate > 60.5f
+                            runCatching { windowManager.updateViewLayout(freeformLayout, windowParams) }
+                        }
+                    }
+                }
             }
         }
     }
@@ -597,9 +617,11 @@ class FreeformWindow(
                 return@post
             }
             isMinimizing = true
-            // Stop intercepting touches and drop preferred refresh rate immediately while animating out.
+            // Stop intercepting touches, release IME layering eligibility, and drop preferred
+            // refresh rate immediately while animating out.
             windowParams.preferredRefreshRate = 0f
-            windowParams.flags = windowParams.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            windowParams.flags = (windowParams.flags and WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM.inv()) or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
             runCatching { windowManager.updateViewLayout(freeformLayout, windowParams) }
                 .onFailure { Slog.e(TAG, "minimizeToRecents updateViewLayout failed: $it") }
             freeformView.highRefreshEnabled = false
