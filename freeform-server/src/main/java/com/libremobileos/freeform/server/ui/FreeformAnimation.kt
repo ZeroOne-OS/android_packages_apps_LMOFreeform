@@ -11,21 +11,37 @@ object FreeformAnimation {
     private val emphasizedDecelerate = PathInterpolator(0.05f, 0.7f, 0.1f, 1.0f)
     private val emphasizedAccelerate = PathInterpolator(0.3f, 0.0f, 0.8f, 0.15f)
 
-    fun playEnterAnimation(target: View) {
+    fun playEnterAnimation(target: View, surfaceView: FreeformSurfaceView? = null) {
         target.animate().cancel()
         target.alpha = 0f
         target.scaleX = 0.92f
         target.scaleY = 0.92f
+        surfaceView?.applySurfaceAlpha(0f)
         target.animate()
             .alpha(1f)
             .scaleX(1f)
             .scaleY(1f)
             .setDuration(220L)
             .setInterpolator(emphasizedDecelerate)
+            .setUpdateListener { surfaceView?.applySurfaceAlpha(target.alpha) }
+            .setListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    target.animate().setListener(null).setUpdateListener(null)
+                    surfaceView?.applySurfaceAlpha(1f)
+                }
+                override fun onAnimationCancel(animation: Animator) {
+                    target.animate().setListener(null).setUpdateListener(null)
+                    surfaceView?.applySurfaceAlpha(1f)
+                }
+            })
             .start()
     }
 
-    fun playExitAnimation(target: View, onEnd: () -> Unit) {
+    fun playExitAnimation(
+        target: View,
+        surfaceView: FreeformSurfaceView? = null,
+        onEnd: () -> Unit
+    ) {
         target.animate().cancel()
         target.animate()
             .alpha(0f)
@@ -33,19 +49,22 @@ object FreeformAnimation {
             .scaleY(0.90f)
             .setDuration(110L)
             .setInterpolator(emphasizedAccelerate)
+            .setUpdateListener { surfaceView?.applySurfaceAlpha(target.alpha) }
             .setListener(object : AnimatorListenerAdapter() {
                 private var finished = false
                 override fun onAnimationEnd(animation: Animator) {
                     if (!finished) {
                         finished = true
-                        target.animate().setListener(null)
+                        target.animate().setListener(null).setUpdateListener(null)
+                        surfaceView?.applySurfaceAlpha(0f)
                         onEnd()
                     }
                 }
                 override fun onAnimationCancel(animation: Animator) {
                     if (!finished) {
                         finished = true
-                        target.animate().setListener(null)
+                        target.animate().setListener(null).setUpdateListener(null)
+                        surfaceView?.applySurfaceAlpha(0f)
                         onEnd()
                     }
                 }

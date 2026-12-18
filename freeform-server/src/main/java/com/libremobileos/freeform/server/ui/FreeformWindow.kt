@@ -3,9 +3,9 @@ package com.libremobileos.freeform.server.ui
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.PixelFormat
-import android.graphics.SurfaceTexture
 import android.graphics.drawable.Drawable
 import android.os.Handler
+import android.os.Parcel
 import android.os.Process
 import android.os.UserHandle
 import android.provider.Settings
@@ -15,7 +15,7 @@ import android.view.DisplayInfo
 import android.view.IRotationWatcher
 import android.view.MotionEvent
 import android.view.Surface
-import android.view.TextureView
+import android.view.SurfaceHolder
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -40,7 +40,7 @@ class FreeformWindow(
     val context: Context,
     private val appConfig: AppConfig,
     val freeformConfig: FreeformConfig
-): TextureView.SurfaceTextureListener, ILMOFreeformDisplayCallback.Stub(), View.OnTouchListener,
+): SurfaceHolder.Callback, ILMOFreeformDisplayCallback.Stub(), View.OnTouchListener,
     WindowManagerInternal.DisplaySecureContentListener {
 
     var freeformTaskStackListener: FreeformTaskStackListener? = null
@@ -50,13 +50,16 @@ class FreeformWindow(
     private val resourceHolder = RemoteResourceHolder(context, FREEFORM_PACKAGE)
     lateinit var freeformLayout: ViewGroup
     lateinit var freeformRootView: ViewGroup
-    lateinit var freeformView: FreeformTextureView
+    lateinit var freeformView: FreeformSurfaceView
     private var freeformShell: View? = null
     private lateinit var topBarView: View
     private lateinit var bottomBarView: View
     private lateinit var minimizedIconContainer: View
     private lateinit var minimizedIconImage: ImageView
     var displayId = Display.INVALID_DISPLAY
+    private var displayCreateRequested = false
+    private var touchPointerProperties: Array<MotionEvent.PointerProperties> = emptyArray()
+    private var touchPointerCoords: Array<MotionEvent.PointerCoords> = emptyArray()
     var defaultDisplayWidth = context.resources.displayMetrics.widthPixels
     var defaultDisplayHeight = context.resources.displayMetrics.heightPixels
     var defaultDisplayRotation = context.display.rotation
@@ -141,24 +144,58 @@ class FreeformWindow(
         //NOT USED
     }
 
-    override fun onSurfaceTextureAvailable(surfaceTexture: SurfaceTexture, width: Int, height: Int) {
-        dlog(TAG, "onSurfaceTextureAvailable width:$width height:$height")
-        if (displayId < 0) {
-            LMOFreeformServiceHolder.createDisplay(freeformConfig, appConfig, Surface(surfaceTexture), this)
+    private fun duplicateSurface(surface: Surface?): Surface? {
+        if (surface == null || !surface.isValid) return null
+        val parcel = Parcel.obtain()
+        return try {
+            surface.writeToParcel(parcel, 0)
+            parcel.setDataPosition(0)
+            Surface.CREATOR.createFromParcel(parcel)
+        } finally {
+            parcel.recycle()
         }
-        surfaceTexture.setDefaultBufferSize(freeformConfig.freeformWidth, freeformConfig.freeformHeight)
     }
 
-    override fun onSurfaceTextureSizeChanged(surfaceTexture: SurfaceTexture, width: Int, height: Int) {
-        surfaceTexture.setDefaultBufferSize(freeformConfig.freeformWidth, freeformConfig.freeformHeight)
+    override fun surfaceCreated(holder: SurfaceHolder) {
+        dlog(TAG, "surfaceCreated displayCreateRequested=$displayCreateRequested")
+        holder.setFixedSize(freeformConfig.freeformWidth, freeformConfig.freeformHeight)
+        freeformView.applySurfaceFrameRate()
+        freeformView.applySurfaceAlpha((freeformShell ?: freeformLayout).alpha)
+        val surfaceCopy = duplicateSurface(holder.surface) ?: return
+        if (!displayCreateRequested) {
+            displayCreateRequested = true
+            workerHandler.post {
+                if (destroyed.get()) {
+                    surfaceCopy.release()
+                } else {
+                    LMOFreeformServiceHolder.createDisplay(freeformConfig, appConfig, surfaceCopy, this@FreeformWindow)
+                }
+            }
+        } else {
+            workerHandler.post {
+                if (destroyed.get()) {
+                    surfaceCopy.release()
+                } else {
+                    LMOFreeformServiceHolder.setFreeformSurface(this@FreeformWindow, surfaceCopy)
+                }
+            }
+        }
     }
 
-    override fun onSurfaceTextureDestroyed(surfaceTexture: SurfaceTexture): Boolean {
-        return true
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        dlog(TAG, "surfaceChanged format=$format width=$width height=$height")
+        freeformView.applySurfaceFrameRate()
     }
 
-    override fun onSurfaceTextureUpdated(surfaceTexture: SurfaceTexture) {
-        //NOT USED
+    override fun surfaceDestroyed(holder: SurfaceHolder) {
+        dlog(TAG, "surfaceDestroyed")
+        if (displayCreateRequested && !destroyed.get()) {
+            workerHandler.post {
+                if (!destroyed.get()) {
+                    LMOFreeformServiceHolder.setFreeformSurface(this@FreeformWindow, null)
+                }
+            }
+        }
     }
 
     override fun onDisplayAdd(displayId: Int) {
@@ -202,7 +239,7 @@ class FreeformWindow(
     }
 
     override fun onDisplayHasSecureWindowOnScreenChanged(displayId: Int, hasSecureWindowOnScreen: Boolean) {
-        if (displayId != this.displayId) return;
+        if (displayId != this.displayId) return
         dlog(TAG, "onDisplayHasSecureWindowOnScreenChanged: $hasSecureWindowOnScreen")
         handler.post {
             windowParams.flags = if (hasSecureWindowOnScreen) {
@@ -210,44 +247,109 @@ class FreeformWindow(
             } else {
                 windowParams.flags and WindowManager.LayoutParams.FLAG_SECURE.inv()
             }
+            if (::freeformView.isInitialized) {
+                freeformView.applySecure(hasSecureWindowOnScreen)
+            }
             runCatching { windowManager.updateViewLayout(freeformLayout, windowParams) }
                 .onFailure { Slog.e(TAG, "updateViewLayout failed: $it") }
         }
     }
 
+    private fun ensureTouchScratchCapacity(pointerCount: Int) {
+        if (touchPointerProperties.size < pointerCount) {
+            touchPointerProperties = Array(pointerCount) { MotionEvent.PointerProperties() }
+            touchPointerCoords = Array(pointerCount) { MotionEvent.PointerCoords() }
+        }
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouch(view: View, event: MotionEvent): Boolean {
-        val pointerCoords: Array<MotionEvent.PointerCoords?> = arrayOfNulls(event.pointerCount)
-        val pointerProperties: Array<MotionEvent.PointerProperties?> = arrayOfNulls(event.pointerCount)
-        for (i in 0 until event.pointerCount) {
-            val oldCoords = MotionEvent.PointerCoords()
-            val pointerProperty = MotionEvent.PointerProperties()
-            event.getPointerCoords(i, oldCoords)
-            event.getPointerProperties(i, pointerProperty)
-            pointerCoords[i] = oldCoords
-            pointerCoords[i]!!.apply {
-                x = oldCoords.x * freeformConfig.scale
-                y = oldCoords.y * freeformConfig.scale
-            }
-            pointerProperties[i] = pointerProperty
+        val pointerCount = event.pointerCount
+        if (pointerCount <= 0 || displayId == Display.INVALID_DISPLAY) return true
+        val scale = freeformConfig.scale
+        ensureTouchScratchCapacity(pointerCount)
+        val pointerProperties = touchPointerProperties
+        val pointerCoords = touchPointerCoords
+        for (i in 0 until pointerCount) {
+            event.getPointerProperties(i, pointerProperties[i])
         }
 
-        val newEvent = MotionEvent.obtain(
-            event.downTime,
-            event.eventTime,
-            event.action,
-            event.pointerCount,
-            pointerProperties,
-            pointerCoords,
-            event.metaState,
-            event.buttonState,
-            event.xPrecision,
-            event.yPrecision,
-            event.deviceId,
-            event.edgeFlags,
-            event.source,
-            event.flags
-        )
+        val xPrecision = if (scale > 0f) event.xPrecision / scale else event.xPrecision
+        val yPrecision = if (scale > 0f) event.yPrecision / scale else event.yPrecision
+        val historySize = event.historySize
+        val actionMasked = event.actionMasked
+        val newEvent: MotionEvent
+        if (historySize > 0 &&
+            (actionMasked == MotionEvent.ACTION_MOVE || actionMasked == MotionEvent.ACTION_HOVER_MOVE)
+        ) {
+            // Preserve every batched high-rate touch sample and its timestamp so scrolling,
+            // fling velocity, and gesture recognition inside the floating app stay fluid.
+            for (i in 0 until pointerCount) {
+                val coords = pointerCoords[i]
+                coords.clear()
+                event.getHistoricalPointerCoords(i, 0, coords)
+                coords.x *= scale
+                coords.y *= scale
+            }
+            newEvent = MotionEvent.obtain(
+                event.downTime,
+                event.getHistoricalEventTime(0),
+                event.action,
+                pointerCount,
+                pointerProperties,
+                pointerCoords,
+                event.metaState,
+                event.buttonState,
+                xPrecision,
+                yPrecision,
+                event.deviceId,
+                event.edgeFlags,
+                event.source,
+                event.flags
+            )
+            for (h in 1 until historySize) {
+                for (i in 0 until pointerCount) {
+                    val coords = pointerCoords[i]
+                    coords.clear()
+                    event.getHistoricalPointerCoords(i, h, coords)
+                    coords.x *= scale
+                    coords.y *= scale
+                }
+                newEvent.addBatch(event.getHistoricalEventTime(h), pointerCoords, event.metaState)
+            }
+            for (i in 0 until pointerCount) {
+                val coords = pointerCoords[i]
+                coords.clear()
+                event.getPointerCoords(i, coords)
+                coords.x *= scale
+                coords.y *= scale
+            }
+            newEvent.addBatch(event.eventTime, pointerCoords, event.metaState)
+        } else {
+            for (i in 0 until pointerCount) {
+                val coords = pointerCoords[i]
+                coords.clear()
+                event.getPointerCoords(i, coords)
+                coords.x *= scale
+                coords.y *= scale
+            }
+            newEvent = MotionEvent.obtain(
+                event.downTime,
+                event.eventTime,
+                event.action,
+                pointerCount,
+                pointerProperties,
+                pointerCoords,
+                event.metaState,
+                event.buttonState,
+                xPrecision,
+                yPrecision,
+                event.deviceId,
+                event.edgeFlags,
+                event.source,
+                event.flags
+            )
+        }
         LMOFreeformServiceHolder.touch(newEvent, displayId)
         newEvent.recycle()
         return true
@@ -385,11 +487,12 @@ class FreeformWindow(
         leftScaleView.setOnTouchListener(ScaleTouchListener(this, false))
         rightScaleView.setOnTouchListener(ScaleTouchListener(this))
 
-        freeformView = FreeformTextureView(context).apply {
+        freeformView = FreeformSurfaceView(context).apply {
             targetRefreshRate = freeformConfig.refreshRate
             highRefreshEnabled = freeformConfig.refreshRate > 60.5f
             setOnTouchListener(this@FreeformWindow)
-            surfaceTextureListener = this@FreeformWindow
+            holder.setFixedSize(freeformConfig.freeformWidth, freeformConfig.freeformHeight)
+            holder.addCallback(this@FreeformWindow)
         }
         freeformRootView.layoutParams = freeformRootView.layoutParams.apply {
             width = freeformConfig.width
@@ -401,6 +504,8 @@ class FreeformWindow(
             width = WindowManager.LayoutParams.WRAP_CONTENT
             height = WindowManager.LayoutParams.WRAP_CONTENT
             preferredRefreshRate = freeformConfig.refreshRate
+            preferredMinDisplayRefreshRate =
+                if (freeformConfig.refreshRate > 60.5f) freeformConfig.refreshRate else 0f
             flags = WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
@@ -411,7 +516,7 @@ class FreeformWindow(
         }
         runCatching {
             windowManager.addView(freeformLayout, windowParams)
-            FreeformAnimation.playEnterAnimation(freeformShell ?: freeformLayout)
+            FreeformAnimation.playEnterAnimation(freeformShell ?: freeformLayout, freeformView)
             SystemServiceHolder.windowManager.watchRotation(rotationWatcher, Display.DEFAULT_DISPLAY)
             windowManagerInt.registerDisplaySecureContentListener(this)
         }.onFailure {
@@ -438,6 +543,8 @@ class FreeformWindow(
                 width = WindowManager.LayoutParams.WRAP_CONTENT
                 height = WindowManager.LayoutParams.WRAP_CONTENT
                 preferredRefreshRate = freeformConfig.refreshRate
+                preferredMinDisplayRefreshRate =
+                    if (freeformConfig.refreshRate > 60.5f) freeformConfig.refreshRate else 0f
                 flags = flags or WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
             }
             freeformRootView.layoutParams = freeformRootView.layoutParams.apply {
@@ -450,7 +557,7 @@ class FreeformWindow(
             minimizedIconContainer.visibility = View.GONE
             if (freeformShell != null) {
                 freeformShell!!.visibility = View.VISIBLE
-                FreeformAnimation.playEnterAnimation(freeformShell!!)
+                FreeformAnimation.playEnterAnimation(freeformShell!!, freeformView)
             } else {
                 freeformRootView.visibility = View.VISIBLE
                 topBarView.visibility = View.VISIBLE
@@ -474,6 +581,7 @@ class FreeformWindow(
             minimizedIconContainer.visibility = View.VISIBLE
             minimizedIconContainer.setOnTouchListener(MinimizedIconTouchListener(this))
             windowParams.preferredRefreshRate = 0f
+            windowParams.preferredMinDisplayRefreshRate = 0f
             windowParams.flags = windowParams.flags and WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM.inv()
             freeformView.highRefreshEnabled = false
             freeformConfig.isHangUp = true
@@ -522,17 +630,27 @@ class FreeformWindow(
     }
 
     fun resizeFreeformDisplay() {
+        val targetWidth = freeformConfig.freeformWidth
+        val targetHeight = freeformConfig.freeformHeight
+        val targetDpi = freeformConfig.densityDpi
+        if (handler.looper.isCurrentThread) {
+            freeformView.holder.setFixedSize(targetWidth, targetHeight)
+        } else {
+            handler.post {
+                if (!destroyed.get()) {
+                    freeformView.holder.setFixedSize(targetWidth, targetHeight)
+                }
+            }
+        }
         workerHandler.post {
-            LMOFreeformServiceHolder.resizeFreeform(
-                this@FreeformWindow,
-                freeformConfig.freeformWidth,
-                freeformConfig.freeformHeight,
-                freeformConfig.densityDpi
-            )
-            freeformView.surfaceTexture?.setDefaultBufferSize(
-                freeformConfig.freeformWidth,
-                freeformConfig.freeformHeight
-            )
+            if (!destroyed.get()) {
+                LMOFreeformServiceHolder.resizeFreeform(
+                    this@FreeformWindow,
+                    targetWidth,
+                    targetHeight,
+                    targetDpi
+                )
+            }
         }
     }
 
@@ -579,7 +697,9 @@ class FreeformWindow(
             // cannot hijack the default display's IME layering target while the task reparents.
             val prevFlags = windowParams.flags
             val prevRefreshRate = windowParams.preferredRefreshRate
+            val prevMinRefreshRate = windowParams.preferredMinDisplayRefreshRate
             windowParams.preferredRefreshRate = 0f
+            windowParams.preferredMinDisplayRefreshRate = 0f
             windowParams.flags = (windowParams.flags and WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM.inv()) or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
             runCatching { windowManager.updateViewLayout(freeformLayout, windowParams) }
@@ -597,6 +717,7 @@ class FreeformWindow(
                         if (!destroyed.get()) {
                             windowParams.flags = prevFlags
                             windowParams.preferredRefreshRate = prevRefreshRate
+                            windowParams.preferredMinDisplayRefreshRate = prevMinRefreshRate
                             freeformView.highRefreshEnabled = freeformConfig.refreshRate > 60.5f
                             runCatching { windowManager.updateViewLayout(freeformLayout, windowParams) }
                         }
@@ -620,6 +741,7 @@ class FreeformWindow(
             // Stop intercepting touches, release IME layering eligibility, and drop preferred
             // refresh rate immediately while animating out.
             windowParams.preferredRefreshRate = 0f
+            windowParams.preferredMinDisplayRefreshRate = 0f
             windowParams.flags = (windowParams.flags and WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM.inv()) or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
             runCatching { windowManager.updateViewLayout(freeformLayout, windowParams) }
@@ -627,9 +749,9 @@ class FreeformWindow(
             freeformView.highRefreshEnabled = false
             handler.removeCallbacks(minimizeFallbackRunnable)
             handler.postDelayed(minimizeFallbackRunnable, MINIMIZE_FALLBACK_WAIT_MS)
-            // Keep TextureView attached (INVISIBLE, not GONE) after the quick fade so the WM
+            // Keep SurfaceView attached (INVISIBLE, not GONE) after the quick fade so the WM
             // reparent transition completes cleanly before releasing the virtual display.
-            FreeformAnimation.playExitAnimation(freeformShell ?: freeformLayout) {
+            FreeformAnimation.playExitAnimation(freeformShell ?: freeformLayout, freeformView) {
                 freeformLayout.visibility = View.INVISIBLE
             }
             workerHandler.post {

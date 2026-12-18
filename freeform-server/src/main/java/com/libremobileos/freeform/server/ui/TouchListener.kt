@@ -137,7 +137,7 @@ class ScaleTouchListener(
                 startY = event.rawY
             }
             MotionEvent.ACTION_UP -> {
-                if (window.freeformView.surfaceTexture != null) {
+                if (window.freeformView.holder.surface.isValid) {
                     window.freeformConfig.width = window.freeformRootView.layoutParams.width
                     window.freeformConfig.height = window.freeformRootView.layoutParams.height
                     window.postOnHandler { makeSureFreeformInScreen() }

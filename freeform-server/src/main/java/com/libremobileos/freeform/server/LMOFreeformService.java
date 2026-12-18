@@ -3,6 +3,7 @@ package com.libremobileos.freeform.server;
 import static com.libremobileos.freeform.server.util.Debug.dlog;
 
 import android.hardware.display.DisplayManagerInternal;
+import android.os.IBinder;
 import android.view.InputEvent;
 import android.view.Surface;
 
@@ -26,6 +27,10 @@ public class LMOFreeformService {
                 ownContentOnly, shouldShowSystemDecorations, surface,
                 refreshRate, presentationDeadlineNanos);
         dlog(TAG, "createFreeform");
+    }
+
+    public void setFreeformSurface(IBinder appToken, Surface surface) {
+        displayManager.setFreeformSurface(appToken, surface);
     }
 
     public void injectInputEvent(InputEvent event, int displayId) {

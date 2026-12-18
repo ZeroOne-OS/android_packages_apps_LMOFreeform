@@ -113,6 +113,17 @@ public class LMOFreeformDisplayAdapter extends DisplayAdapter {
         }
     }
 
+    public void setFreeformSurface(IBinder appToken, Surface surface) {
+        synchronized (getSyncRoot()) {
+            FreeformDisplayDevice device = mFreeformDisplayDevices.get(appToken);
+            if (device != null) {
+                device.setSurfaceLocked(surface);
+            } else if (surface != null) {
+                surface.release();
+            }
+        }
+    }
+
     public void releaseFreeform(IBinder appToken) {
         synchronized (getSyncRoot()) {
             FreeformDisplayDevice device = mFreeformDisplayDevices.remove(appToken);
@@ -180,15 +191,27 @@ public class LMOFreeformDisplayAdapter extends DisplayAdapter {
             mPendingChanges |= PENDING_SURFACE_CHANGE;
         }
 
+        public void setSurfaceLocked(Surface surface) {
+            if (mSurface != surface) {
+                sendTraversalRequestLocked();
+                if (mSurface != null) {
+                    mSurface.release();
+                }
+                mSurface = surface;
+                mPendingChanges |= PENDING_SURFACE_CHANGE;
+            }
+        }
+
         public void resizeLocked(int width, int height, int densityDpi) {
             if (mWidth != width || mHeight != height || mDensityDpi != densityDpi) {
-                sendDisplayDeviceEventLocked(this, DISPLAY_DEVICE_EVENT_CHANGED);
-                sendTraversalRequestLocked();
                 mWidth = width;
                 mHeight = height;
                 mMode = createMode(width, height, mRefreshRate);
                 mDensityDpi = densityDpi;
                 mInfo = null;
+                mPendingChanges |= PENDING_RESIZE;
+                sendDisplayDeviceEventLocked(this, DISPLAY_DEVICE_EVENT_CHANGED);
+                sendTraversalRequestLocked();
             }
         }
 
