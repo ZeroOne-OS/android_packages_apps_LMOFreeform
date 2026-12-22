@@ -127,8 +127,8 @@ class FreeformResizer(private val window: FreeformWindow) {
         if (s.released) return
         val minWidth = MIN_WINDOW_WIDTH_DP.dpToPx(window.context).roundToInt()
         val minHeight = MIN_WINDOW_HEIGHT_DP.dpToPx(window.context).roundToInt()
-        val maxWidth = (window.defaultDisplayWidth * 0.94f).roundToInt().coerceAtLeast(minWidth)
-        val maxHeight = (window.defaultDisplayHeight * 0.85f).roundToInt().coerceAtLeast(minHeight)
+        val maxWidth = window.maxWidth.coerceAtLeast(minWidth)
+        val maxHeight = window.maxHeight.coerceAtLeast(minHeight)
         val width = (s.startWidth + if (s.isRight) dx else -dx).roundToInt().coerceIn(minWidth, maxWidth)
         val height = (s.startHeight + dy).roundToInt().coerceIn(minHeight, maxHeight)
         if (width == s.width && height == s.height) return

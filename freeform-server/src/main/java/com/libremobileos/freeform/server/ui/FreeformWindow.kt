@@ -3,6 +3,7 @@ package com.libremobileos.freeform.server.ui
 import android.animation.Animator
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.pm.ActivityInfo
 import android.graphics.PixelFormat
 import android.graphics.drawable.Drawable
 import android.os.Handler
@@ -10,6 +11,7 @@ import android.os.Parcel
 import android.os.Process
 import android.os.UserHandle
 import android.provider.Settings
+import android.util.Size
 import android.util.Slog
 import android.view.Display
 import android.view.DisplayInfo
@@ -58,6 +60,8 @@ class FreeformWindow(
         private set
     internal val resizer = FreeformResizer(this)
     private val moveAnimators = mutableListOf<Animator>()
+    /** The size the window had before the app asked for landscape, while the app has it. */
+    private var sizeBeforeLandscape: Size? = null
     private lateinit var bottomBarView: View
     private lateinit var minimizedIconContainer: View
     private lateinit var minimizedIconImage: ImageView
@@ -103,7 +107,11 @@ class FreeformWindow(
                 defaultDisplayWidth = context.resources.displayMetrics.widthPixels
                 defaultDisplayHeight = context.resources.displayMetrics.heightPixels
                 defaultDisplayRotation = context.display.rotation
+                // The size starts over for the turned screen, but the app still wants its landscape
+                val landscape = sizeBeforeLandscape != null
+                sizeBeforeLandscape = null
                 measureSize()
+                if (landscape) turnToLandscape()
                 changeOrientation()
                 if (freeformConfig.isHangUp) toMinimizedIcon()
                 else makeSureFreeformInScreen()
@@ -686,6 +694,57 @@ class FreeformWindow(
                 )
             }
         }
+    }
+
+    /** The largest size a finger or an app may give the app's view. */
+    internal val maxWidth get() = (defaultDisplayWidth * 0.94f).roundToInt()
+    internal val maxHeight get() = (defaultDisplayHeight * 0.85f).roundToInt()
+
+    /**
+     * The app asked for [requested] (ActivityInfo.screenOrientation): a video that goes full screen
+     * or a game. Turns the window with it, and back when the app no longer asks for landscape.
+     */
+    fun onOrientationRequested(requested: Int) {
+        dlog(TAG, "onOrientationRequested: $requested")
+        val turned = when {
+            ActivityInfo.isFixedOrientationLandscape(requested) -> turnToLandscape()
+            ActivityInfo.isFixedOrientationPortrait(requested) -> turnToPortrait()
+            // It keeps what it has
+            requested == ActivityInfo.SCREEN_ORIENTATION_LOCKED ||
+                requested == ActivityInfo.SCREEN_ORIENTATION_BEHIND -> false
+            else -> sizeBeforeLandscape != null && turnToPortrait()
+        }
+        if (!turned) return
+        changeOrientation()
+        // The display has to turn too: with its old size it fits the app into the middle and the
+        // window then stretches that
+        measureScale()
+        resizeFreeformDisplay()
+        makeSureFreeformInScreen()
+    }
+
+    private fun turnToLandscape(): Boolean {
+        val before = Size(freeformConfig.width, freeformConfig.height)
+        if (before.width >= before.height) return false
+        turnTo(before.height, before.width)
+        sizeBeforeLandscape = before
+        return true
+    }
+
+    private fun turnToPortrait(): Boolean {
+        val before = sizeBeforeLandscape
+        sizeBeforeLandscape = null
+        if (freeformConfig.width <= freeformConfig.height) return false
+        if (before != null) turnTo(before.width, before.height)
+        else turnTo(freeformConfig.height, freeformConfig.width)
+        return true
+    }
+
+    /** Gives the view [width] x [height], smaller in the same shape when that does not fit. */
+    private fun turnTo(width: Int, height: Int) {
+        val fit = min(1f, min(maxWidth.toFloat() / width, maxHeight.toFloat() / height))
+        freeformConfig.width = (width * fit).roundToInt()
+        freeformConfig.height = (height * fit).roundToInt()
     }
 
     /**

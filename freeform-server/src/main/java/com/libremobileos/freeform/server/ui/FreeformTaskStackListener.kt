@@ -5,8 +5,6 @@ import android.app.ITaskStackListener
 import android.content.ComponentName
 import android.view.Display
 import com.libremobileos.freeform.server.util.Debug.dlog
-import kotlin.math.max
-import kotlin.math.min
 
 class FreeformTaskStackListener(
     private val displayId: Int,
@@ -17,10 +15,6 @@ class FreeformTaskStackListener(
 
     companion object {
         private const val TAG = "LMOFreeform/FreeformTaskStackListener"
-
-        const val PORTRAIT = 1
-        const val LANDSCAPE_1 = 0
-        const val LANDSCAPE_2 = 6
     }
 
     override fun onTaskStackChanged() {
@@ -150,29 +144,7 @@ class FreeformTaskStackListener(
     override fun onActivityRequestedOrientationChanged(taskId: Int, requestedOrientation: Int) {
         if (taskId == this.taskId) {
             dlog(TAG, "onActivityRequestedOrientationChanged: $requestedOrientation")
-            window.postOnHandler {
-                val max = max(freeformConfig.width, freeformConfig.height)
-                val min = min(freeformConfig.width, freeformConfig.height)
-                val maxHangUp = max(freeformConfig.hangUpWidth, freeformConfig.hangUpHeight)
-                val minHangUp = min(freeformConfig.hangUpWidth, freeformConfig.hangUpHeight)
-                when (requestedOrientation) {
-                    PORTRAIT -> {
-                        dlog(TAG, "PORTRAIT")
-                        freeformConfig.width = min
-                        freeformConfig.height = max
-                        freeformConfig.hangUpWidth = minHangUp
-                        freeformConfig.hangUpHeight = maxHangUp
-                    }
-                    LANDSCAPE_1, LANDSCAPE_2 -> {
-                        dlog(TAG, "LANDSCAPE")
-                        freeformConfig.width = max
-                        freeformConfig.height = min
-                        freeformConfig.hangUpWidth = maxHangUp
-                        freeformConfig.hangUpHeight = minHangUp
-                    }
-                }
-                changeOrientation()
-            }
+            window.postOnHandler { onOrientationRequested(requestedOrientation) }
         }
     }
 
