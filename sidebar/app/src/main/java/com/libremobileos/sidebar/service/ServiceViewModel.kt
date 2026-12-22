@@ -32,6 +32,7 @@ import com.libremobileos.sidebar.utils.Logger
 import com.libremobileos.sidebar.utils.contains
 import com.libremobileos.sidebar.utils.getBadgedIcon
 import com.libremobileos.sidebar.utils.getInfo
+import com.libremobileos.sidebar.utils.isPackageDisabled
 import com.libremobileos.sidebar.utils.isResizeableActivity
 import com.libremobileos.sidebar.utils.isSidebarUserAllowed
 import kotlinx.coroutines.Dispatchers
@@ -101,8 +102,7 @@ class ServiceViewModel(private val application: Application): AndroidViewModel(a
 
         override fun onPackageChanged(packageName: String, user: UserHandle) {
             logger.d("onPackageChanged: $packageName")
-            val appInfo = application.packageManager.getApplicationInfo(packageName, 0)
-            if (!appInfo.enabled) {
+            if (application.isPackageDisabled(packageName, user)) {
                 onPackageRemoved(packageName, user)
             }
         }

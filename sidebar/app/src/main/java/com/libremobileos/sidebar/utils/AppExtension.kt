@@ -34,6 +34,17 @@ fun Application.isResizeableActivity(component: ComponentName): Boolean {
 fun Application.isResizeableActivity(packageName: String, activityName: String): Boolean =
     isResizeableActivity(ComponentName(packageName, activityName))
 
+/**
+ * Whether [packageName] is installed for [user] but switched off. Package changes are also
+ * reported for static shared libraries (the WebView's Trichrome library for one), which can't be
+ * looked up by name: those are not apps, so they are never disabled.
+ */
+fun Application.isPackageDisabled(packageName: String, user: UserHandle): Boolean =
+    runCatching { packageManager.getApplicationInfoAsUser(packageName, /* flags */ 0, user) }
+        .getOrNull()
+        ?.let { !it.enabled }
+        ?: false
+
 fun Application.getBadgedIcon(appInfo: ApplicationInfo, userHandle: UserHandle): Drawable =
     packageManager.getUserBadgedIcon(
         appInfo.loadIcon(packageManager),
