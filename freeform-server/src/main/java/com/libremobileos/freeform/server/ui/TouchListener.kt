@@ -12,27 +12,31 @@ import kotlin.math.roundToInt
 class MoveTouchListener(
     private val window: FreeformWindow
 ) : View.OnTouchListener {
-    private var startX = 0.0f
-    private var startY = 0.0f
+    private var downX = 0f
+    private var downY = 0f
+    private var startX = 0
+    private var startY = 0
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouch(v: View, event: MotionEvent): Boolean {
         when (event.action) {
             MotionEvent.ACTION_DOWN -> {
-                startX = event.rawX
-                startY = event.rawY
+                window.stopMoving()
+                downX = event.rawX
+                downY = event.rawY
+                startX = window.windowParams.x
+                startY = window.windowParams.y
             }
             MotionEvent.ACTION_MOVE -> {
+                // From where the finger went down: adding up rounded steps drifts away from it
                 runCatching {
                     window.windowManager.updateViewLayout(window.freeformLayout, window.windowParams.apply {
-                        x = (x + event.rawX - startX).roundToInt()
-                        y = (y + event.rawY - startY).roundToInt()
+                        x = startX + (event.rawX - downX).roundToInt()
+                        y = startY + (event.rawY - downY).roundToInt()
                     })
                 }
-                startX = event.rawX
-                startY = event.rawY
             }
-            MotionEvent.ACTION_UP -> {
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 window.makeSureFreeformInScreen()
             }
         }
@@ -103,17 +107,16 @@ class MinimizeViewLongClickListener(private val window: FreeformWindow) : View.O
     }
 }
 
+/**
+ * Resizes the window by a bottom corner, see [FreeformResizer].
+ */
 class ScaleTouchListener(
     private val window: FreeformWindow,
     private val isRight: Boolean = true
 ) : View.OnTouchListener {
-    private var startX = 0.0f
-    private var startY = 0.0f
-
-    companion object {
-        private const val MIN_WINDOW_WIDTH_DP = 200
-        private const val MIN_WINDOW_HEIGHT_DP = 260
-    }
+    private var startX = 0f
+    private var startY = 0f
+    private var resizing = false
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouch(v: View, event: MotionEvent): Boolean {
@@ -121,29 +124,23 @@ class ScaleTouchListener(
             MotionEvent.ACTION_DOWN -> {
                 startX = event.rawX
                 startY = event.rawY
+                resizing = false
             }
             MotionEvent.ACTION_MOVE -> {
-                val minW = MIN_WINDOW_WIDTH_DP.dpToPx(v.context).roundToInt()
-                val minH = MIN_WINDOW_HEIGHT_DP.dpToPx(v.context).roundToInt()
-                val maxW = (window.defaultDisplayWidth * 0.94f).roundToInt().coerceAtLeast(minW)
-                val maxH = (window.defaultDisplayHeight * 0.85f).roundToInt().coerceAtLeast(minH)
-                window.freeformRootView.layoutParams = window.freeformRootView.layoutParams.apply {
-                    val xDelta = if (isRight) (event.rawX - startX) else (startX - event.rawX)
-                    val yDelta = event.rawY - startY
-                    width = (window.freeformRootView.width + xDelta).roundToInt().coerceIn(minW, maxW)
-                    height = (window.freeformRootView.height + yDelta).roundToInt().coerceIn(minH, maxH)
+                if (!resizing) {
+                    val slop = ViewConfiguration.get(v.context).scaledTouchSlop / 2
+                    if (abs(event.rawX - startX) < slop && abs(event.rawY - startY) < slop) return true
+                    resizing = window.resizer.begin(isRight)
+                    if (!resizing) return true
+                    // The corner starts to follow from here, without a jump
+                    startX = event.rawX
+                    startY = event.rawY
                 }
-                startX = event.rawX
-                startY = event.rawY
+                window.resizer.update(event.rawX - startX, event.rawY - startY)
             }
-            MotionEvent.ACTION_UP -> {
-                if (window.freeformView.holder.surface.isValid) {
-                    window.freeformConfig.width = window.freeformRootView.layoutParams.width
-                    window.freeformConfig.height = window.freeformRootView.layoutParams.height
-                    window.postOnHandler { makeSureFreeformInScreen() }
-                    window.measureScale()
-                    window.resizeFreeformDisplay()
-                }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (resizing) window.resizer.release()
+                resizing = false
             }
         }
         return true

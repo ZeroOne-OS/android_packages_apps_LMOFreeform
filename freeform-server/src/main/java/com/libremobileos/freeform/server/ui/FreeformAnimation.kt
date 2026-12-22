@@ -73,7 +73,7 @@ object FreeformAnimation {
     }
 
     fun moveInScreenAnimator(start: Int, end: Int, dur: Long, moveX: Boolean, window: FreeformWindow) {
-        ValueAnimator.ofInt(start, end).apply {
+        window.startMoving(ValueAnimator.ofInt(start, end).apply {
             duration = dur
             interpolator = emphasizedDecelerate
             addUpdateListener {
@@ -87,8 +87,7 @@ object FreeformAnimation {
                     )
                 }
             }
-            start()
-        }
+        })
     }
 
     fun toFullScreen(window: FreeformWindow, dur: Long, listener: Animator.AnimatorListener) {

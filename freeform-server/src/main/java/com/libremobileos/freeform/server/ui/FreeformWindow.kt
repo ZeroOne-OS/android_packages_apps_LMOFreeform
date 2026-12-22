@@ -1,5 +1,6 @@
 package com.libremobileos.freeform.server.ui
 
+import android.animation.Animator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.PixelFormat
@@ -36,7 +37,7 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 class FreeformWindow(
-    private val handler: Handler,
+    internal val handler: Handler,
     val context: Context,
     private val appConfig: AppConfig,
     val freeformConfig: FreeformConfig
@@ -51,8 +52,12 @@ class FreeformWindow(
     lateinit var freeformLayout: ViewGroup
     lateinit var freeformRootView: ViewGroup
     lateinit var freeformView: FreeformSurfaceView
-    private var freeformShell: View? = null
-    private lateinit var topBarView: View
+    internal var freeformShell: View? = null
+        private set
+    internal lateinit var topBarView: View
+        private set
+    internal val resizer = FreeformResizer(this)
+    private val moveAnimators = mutableListOf<Animator>()
     private lateinit var bottomBarView: View
     private lateinit var minimizedIconContainer: View
     private lateinit var minimizedIconImage: ImageView
@@ -93,6 +98,8 @@ class FreeformWindow(
         override fun onRotationChanged(rotation: Int) {
             dlog(TAG, "onRotationChanged($rotation)")
             handler.post {
+                if (::freeformView.isInitialized) resizer.cancel()
+                stopMoving()
                 defaultDisplayWidth = context.resources.displayMetrics.widthPixels
                 defaultDisplayHeight = context.resources.displayMetrics.heightPixels
                 defaultDisplayRotation = context.display.rotation
@@ -266,6 +273,10 @@ class FreeformWindow(
     override fun onTouch(view: View, event: MotionEvent): Boolean {
         val pointerCount = event.pointerCount
         if (pointerCount <= 0 || displayId == Display.INVALID_DISPLAY) return true
+        // Pass every sample on when it arrives. Batched, they wait for this window's next frame, and
+        // whether the app still gets them for its own frame is then a race: the content moves in
+        // uneven steps although every frame is drawn.
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) view.requestUnbufferedDispatch(event)
         val scale = freeformConfig.scale
         ensureTouchScratchCapacity(pointerCount)
         val pointerProperties = touchPointerProperties
@@ -429,11 +440,16 @@ class FreeformWindow(
         }
     }
 
+    /** How many pixels of the freeform display one pixel of a [width] x [height] view is. */
+    fun scaleFor(width: Int, height: Int): Float {
+        val widthScale = min(defaultDisplayWidth, defaultDisplayHeight) * 1.0f / min(width, height)
+        val heightScale = max(defaultDisplayWidth, defaultDisplayHeight) * 1.0f / max(width, height)
+        return min(widthScale, heightScale)
+    }
+
     fun measureScale() {
         freeformConfig.apply {
-            val widthScale = min(defaultDisplayWidth, defaultDisplayHeight) * 1.0f / min(width, height)
-            val heightScale = max(defaultDisplayWidth, defaultDisplayHeight) * 1.0f / max(width, height)
-            scale = min(widthScale, heightScale)
+            scale = scaleFor(width, height)
             freeformWidth = (width * scale).roundToInt()
             freeformHeight = (height * scale).roundToInt()
             dlog(TAG, "measureScale: $scale freeformWidth=$freeformWidth freeformHeight=$freeformHeight")
@@ -513,6 +529,9 @@ class FreeformWindow(
                     WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
             format = PixelFormat.RGBA_8888
             windowAnimations = 0
+            // The window manager would animate every position a finger drags the window to, a step
+            // behind it, and would not apply a new position together with a new size
+            setCanPlayMoveAnimation(false)
         }
         runCatching {
             windowManager.addView(freeformLayout, windowParams)
@@ -532,6 +551,8 @@ class FreeformWindow(
     @SuppressLint("ClickableViewAccessibility")
     fun handleHangUp() {
         dlog(TAG, "handleHangUp isHangUp=${freeformConfig.isHangUp}")
+        resizer.cancel()
+        stopMoving()
         if (freeformConfig.isHangUp) {
             freeformConfig.apply {
                 inHangUpX = windowParams.x
@@ -623,10 +644,23 @@ class FreeformWindow(
                 height = min(freeformRootView.height, maxHeight)
             }
         }
+        stopMoving()
         if (windowParams.x < -(defaultDisplayWidth / 2)) FreeformAnimation.moveInScreenAnimator(windowParams.x, -(defaultDisplayWidth / 2), 300, true, this)
         else if (windowParams.x > (defaultDisplayWidth / 2)) FreeformAnimation.moveInScreenAnimator(windowParams.x, (defaultDisplayWidth / 2), 300, true, this)
         if (windowParams.y < -(defaultDisplayHeight / 2)) FreeformAnimation.moveInScreenAnimator(windowParams.y, -(defaultDisplayHeight / 2), 300, false, this)
         else if (windowParams.y > (defaultDisplayHeight / 2)) FreeformAnimation.moveInScreenAnimator(windowParams.y, (defaultDisplayHeight / 2), 300, false, this)
+    }
+
+    /** Runs [animator], which moves the window, until it ends or something else takes over. */
+    internal fun startMoving(animator: Animator) {
+        moveAnimators += animator
+        animator.start()
+    }
+
+    /** Ends the animations that move the window, which would fight with a finger. */
+    internal fun stopMoving() {
+        moveAnimators.forEach { it.cancel() }
+        moveAnimators.clear()
     }
 
     fun resizeFreeformDisplay() {
@@ -660,6 +694,7 @@ class FreeformWindow(
      */
     fun changeOrientation() {
         if (freeformConfig.isHangUp) return
+        resizer.cancel()
         freeformRootView.layoutParams = freeformRootView.layoutParams.apply {
             width = freeformConfig.width
             height = freeformConfig.height
@@ -693,6 +728,7 @@ class FreeformWindow(
                 Slog.e(TAG, "maximizeToFullscreen: taskId is -1, cannot move")
                 return@post
             }
+            resizer.cancel()
             // Drop FLAG_ALT_FOCUSABLE_IM and touch interception immediately so the dying overlay
             // cannot hijack the default display's IME layering target while the task reparents.
             val prevFlags = windowParams.flags
@@ -738,6 +774,7 @@ class FreeformWindow(
                 return@post
             }
             isMinimizing = true
+            resizer.cancel()
             // Stop intercepting touches, release IME layering eligibility, and drop preferred
             // refresh rate immediately while animating out.
             windowParams.preferredRefreshRate = 0f
