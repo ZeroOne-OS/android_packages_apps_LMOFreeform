@@ -72,6 +72,7 @@ public class LMOFreeformDisplayAdapter extends DisplayAdapter {
             float effectiveRefreshRate = refreshRate > 0f ? refreshRate : 60.0f;
             IBinder displayToken = DisplayControl.createVirtualDisplay(name, flags.mSecure,
                     true /* optimizeForPower */, UNIQUE_ID_PREFIX + name, Process.myUid(),
+                    true /* includeContentFromAllUids */,
                     0f /* match physical pacesetter refresh rate (e.g. 120Hz) */);
             FreeformDisplayDevice device = new FreeformDisplayDevice(displayToken, UNIQUE_ID_PREFIX + name, width, height, densityDpi,
                     effectiveRefreshRate, presentationDeadlineNanos,
