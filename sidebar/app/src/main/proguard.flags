@@ -1,0 +1,2 @@
+# SpaLib links Lottie for illustrations, which the sidebar has none of
+-dontwarn com.airbnb.lottie.R$*

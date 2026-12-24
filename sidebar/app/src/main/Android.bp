@@ -33,6 +33,9 @@ android_app {
         "com.google.android.material_material",
     ],
     plugins: ["androidx.room_room-compiler-plugin"],
+    optimize: {
+        proguard_flags_files: ["proguard.flags"],
+    },
     required: ["privapp_allowlist_com.libremobileos.sidebar"],
 }
 
